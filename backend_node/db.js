@@ -1,12 +1,16 @@
+import 'dotenv/config';
 import sqlite3 from 'sqlite3';
 import { open } from 'sqlite';
 
 let dbInstance = null;
 
+// DB location is configurable so containers can point it at a mounted volume.
+const DB_PATH = process.env.DB_PATH || './astracampus.db';
+
 export async function getDb() {
   if (dbInstance) return dbInstance;
   dbInstance = await open({
-    filename: './astracampus.db',
+    filename: DB_PATH,
     driver: sqlite3.Database
   });
 

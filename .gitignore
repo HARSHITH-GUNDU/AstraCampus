@@ -4,9 +4,15 @@ node_modules/
 
 # Build output
 /dist/
+dist/
 /build/
 /.next/
 /.turbo/
+
+# Databases (generated at runtime)
+*.db
+*.sqlite
+*.sqlite3
 
 # Environment files
 .env

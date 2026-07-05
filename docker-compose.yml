@@ -1,16 +1,19 @@
-version: '3.8'
-
 services:
   backend:
-    build: ./backend
+    build: ./backend_node
     ports:
       - "8000:8000"
+    # Secrets are injected from a local .env file (copy backend_node/.env.example).
+    # Never hardcode secrets here or commit a real .env.
     environment:
-      - SECRET_KEY=SUPER_SECRET_ASTRA_KEY_1234567890!
-      - GEMINI_API_KEY=YOUR_GEMINI_API_KEY_HERE
-      - DATABASE_URL=sqlite:///./astracampus.db
+      - PORT=8000
+      - JWT_SECRET=${JWT_SECRET:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-2.0-flash}
+      - DB_PATH=/app/data/astracampus.db
+    # Persist the SQLite database outside the container.
     volumes:
-      - ./backend:/app
+      - astra_data:/app/data
 
   frontend:
     build: ./frontend
@@ -18,3 +21,6 @@ services:
       - "3000:80"
     depends_on:
       - backend
+
+volumes:
+  astra_data:

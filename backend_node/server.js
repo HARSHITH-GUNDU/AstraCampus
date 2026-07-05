@@ -1,15 +1,29 @@
+import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcrypt';
+import multer from 'multer';
+import pdfParse from 'pdf-parse-fork';
 import { getDb } from './db.js';
 import { CoordinatorAgent } from './agents/agents.js';
 import { StudyAssistantAgent } from './agents/agents.js';
 import { mcpServer } from './mcp/mcpServer.js';
 
 const app = express();
-const PORT = 8000;
-const SECRET_KEY = 'SUPER_SECRET_ASTRA_KEY_1234567890!';
+const PORT = process.env.PORT || 8000;
+
+// Secrets are loaded from the environment ONLY — never hardcoded. In
+// development we allow a generated ephemeral secret so the app still boots,
+// but this rotates every restart (invalidating tokens), which is intentional:
+// it forces real deployments to set JWT_SECRET explicitly.
+const SECRET_KEY = process.env.JWT_SECRET || (() => {
+  console.warn('[auth] JWT_SECRET not set — using an ephemeral dev secret. Set JWT_SECRET in .env for stable sessions.');
+  return `dev-ephemeral-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+})();
+
+// In-memory multipart handling for PDF uploads (we parse text, we don't persist raw files).
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
 
 app.use(cors());
 app.use(express.json());
@@ -133,19 +147,30 @@ app.post('/api/v1/dashboard/chat', authenticateToken, async (req, res) => {
 });
 
 // PDF Study Resources
-app.post('/api/v1/study/upload-pdf', authenticateToken, async (req, res) => {
-  // Mock file parsing inside upload endpoint
+app.post('/api/v1/study/upload-pdf', authenticateToken, upload.single('file'), async (req, res) => {
+  if (!req.file) return res.status(400).json({ detail: 'No PDF file provided.' });
+
   const db = await getDb();
-  const filename = 'Syllabus.pdf';
-  const file_path = './pdf_store/Syllabus.pdf';
-  const parsed_text = 'Lecture Syllabus course materials and exam details.';
-  
+  const filename = req.file.originalname || 'document.pdf';
+
+  // Extract real text from the uploaded PDF buffer so the Study Assistant
+  // agent has genuine content to summarize.
+  let parsed_text = '';
+  try {
+    const parsed = await pdfParse(req.file.buffer);
+    parsed_text = (parsed.text || '').trim();
+  } catch (err) {
+    return res.status(422).json({ detail: `Could not read PDF: ${err.message}` });
+  }
+  if (!parsed_text) parsed_text = 'No extractable text found in the document.';
+
   const result = await db.run(
     'INSERT INTO pdf_resources (student_id, filename, file_path, parsed_text, summary) VALUES (?, ?, ?, ?, ?)',
-    [req.student.id, filename, file_path, parsed_text, '']
+    [req.student.id, filename, `memory://${filename}`, parsed_text, '']
   );
   const pdfId = result.lastID;
 
+  // The agent reads the parsed text back through the MCP tool layer and summarizes it.
   const summary = await assistant.summarizePdf(req.student.id, pdfId);
   await db.run('UPDATE pdf_resources SET summary = ? WHERE id = ?', [summary, pdfId]);
 
@@ -170,9 +195,11 @@ app.post('/api/v1/study/generate-quiz', authenticateToken, async (req, res) => {
   res.json({ success: true, cards });
 });
 
-// MCP Proxy Endpoint
+// MCP Proxy Endpoint — exposes the JSON-RPC MCP server over authenticated HTTP.
+// The student_id is injected server-side from the verified JWT so a client can
+// never call a tool on behalf of another student (tenant isolation).
 app.post('/api/v1/mcp/proxy', authenticateToken, async (req, res) => {
-  const payload = req.body;
+  const payload = req.body || {};
   if (payload.params && payload.params.arguments) {
     payload.params.arguments.student_id = req.student.id;
   }
